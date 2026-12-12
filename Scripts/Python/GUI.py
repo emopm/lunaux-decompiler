@@ -184,6 +184,7 @@ class App(tk.Tk):
         self.minsize(800, 600)
         self.cfg = load_config()
         self.client = None
+        self.engine_error = "no engine selected"
         self.bytecode = None
         self.place_path = None
         self.source_name = None
@@ -322,8 +323,10 @@ class App(tk.Tk):
             self.client = LunaUXClient(path)
         except LunaError as e:
             self.client = None
+            self.engine_error = str(e)
             self._set_status(f"Engine not loaded: {e}")
             return
+        self.engine_error = None
         self.cfg["engine"] = path
         self._set_status(f"Engine loaded: {os.path.basename(path)}")
 
@@ -391,8 +394,13 @@ class App(tk.Tk):
         if self.busy:
             return
         if self.client is None:
-            messagebox.showerror(APP_TITLE, "The engine is not loaded.\n\n"
-                                 "Select luna.pyd / luna.so with Browse… and click Load.")
+            py = "%d.%d" % sys.version_info[:2]
+            hint = ("\n\nThe engine is built for Python 3.13 but this is Python "
+                    f"{py}. Install Python 3.13 and run:  py -3.13 GUI.py") if py != "3.13" else ""
+            messagebox.showerror(APP_TITLE, f"The engine is not loaded:\n{self.engine_error}{hint}\n\n"
+                                 "Download luna.pyd (Windows) / luna.so (Linux) from "
+                                 "lunaux-decompiler.dev/download, put it next to GUI.py "
+                                 "or select it with Browse…, then click Load.")
             return
         if self.place_path:
             self._run_place()

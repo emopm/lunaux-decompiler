@@ -53,6 +53,25 @@ cfg = luna.cfg(bc) # json
 
 errors raise `LunaError`.
 
+## gui
+
+[`GUI.py`](./GUI.py) is a desktop app on top of `LocalAPI.py`: fully offline,
+**tkinter only**, nothing to pip install.
+
+```
+python GUI.py                # or: python GUI.py script.luauc
+```
+
+- put `luna.pyd` / `luna.so` next to `GUI.py`, or pick it with **Browse…**
+  (same python version as the engine, 3.13).
+- open a `.luauc` / `.luac` / `.bin` file, or paste base64 / hex bytecode.
+- modes: decompile, disassemble, cfg (pretty-printed json).
+- every decompile option as a checkbox (hover for a description).
+- output has line numbers, luau highlighting, find (`ctrl+f`, `f3`), copy, save.
+- shortcuts: `f5` run, `ctrl+o` open, `ctrl+s` save.
+- engine path, mode and options are remembered in `~/.lunaux_gui.json`.
+- linux needs tk installed (`sudo apt install python3-tk` on debian/ubuntu).
+
 ## links
 
 - web: [lunaux-decompiler.dev](https://lunaux-decompiler.dev)

@@ -1,6 +1,9 @@
 """LunaUX desktop GUI: offline decompile / disassemble / CFG using the local engine.
 
-Run:  python GUI.py [bytecode-file]
+Also opens .rbxlx / .rbxmx files and exports them as a folder tree with every
+script decompiled (see PlaceExport.py).
+
+Run:  python GUI.py [bytecode-or-place-file]
 
 Needs luna.pyd (Windows) or luna.so (Linux) built for the Python version you
 run this with (3.13). Stdlib only: tkinter + LocalAPI.py from this folder.
@@ -11,13 +14,16 @@ import binascii
 import json
 import os
 import re
+import subprocess
 import sys
 import threading
+import time
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from LocalAPI import LunaError, LunaUXClient  # noqa: E402
+from PlaceExport import PLACE_EXTS, PlaceError, export_place  # noqa: E402
 
 APP_TITLE = "LunaUX Decompiler"
 CONFIG_PATH = os.path.join(os.path.expanduser("~"), ".lunaux_gui.json")
@@ -179,8 +185,10 @@ class App(tk.Tk):
         self.cfg = load_config()
         self.client = None
         self.bytecode = None
+        self.place_path = None
         self.source_name = None
         self.busy = False
+        self.cancel_flag = threading.Event()
 
         self.engine_path = tk.StringVar(value=self.cfg.get("engine", DEFAULT_ENGINE))
         self.mode = tk.StringVar(value=self.cfg.get("mode", MODES[0]))
@@ -322,14 +330,28 @@ class App(tk.Tk):
     # ---------- input ----------
     def _open_file(self):
         path = filedialog.askopenfilename(
-            title="Open Luau bytecode",
+            title="Open Luau bytecode or Roblox place",
             initialdir=self.cfg.get("last_dir") or os.getcwd(),
-            filetypes=[("Luau bytecode", "*.luauc *.luac *.bin"), ("All files", "*.*")],
+            filetypes=[("Bytecode or place", "*.luauc *.luac *.bin *.rbxlx *.rbxmx"),
+                       ("Luau bytecode", "*.luauc *.luac *.bin"),
+                       ("Roblox place / model (XML)", "*.rbxlx *.rbxmx"), ("All files", "*.*")],
         )
         if path:
             self._open_path(path)
 
     def _open_path(self, path):
+        if os.path.splitext(path)[1].lower() in PLACE_EXTS:
+            if not os.path.isfile(path):
+                messagebox.showerror(APP_TITLE, f"File not found:\n{path}")
+                return
+            self.cfg["last_dir"] = os.path.dirname(os.path.abspath(path))
+            self.bytecode = None
+            self.place_path = path
+            self.source_name = os.path.basename(path)
+            size = os.path.getsize(path)
+            self.input_label.configure(text=f"Place: {self.source_name}  ({size:,} bytes)")
+            self._run()
+            return
         try:
             with open(path, "rb") as f:
                 data = f.read()
@@ -350,6 +372,7 @@ class App(tk.Tk):
         self._run()
 
     def _set_input(self, data, name):
+        self.place_path = None
         self.bytecode = data
         self.source_name = name
         self.input_label.configure(text=f"{name}  ({len(data):,} bytes)")
@@ -370,6 +393,9 @@ class App(tk.Tk):
         if self.client is None:
             messagebox.showerror(APP_TITLE, "The engine is not loaded.\n\n"
                                  "Select luna.pyd / luna.so with Browse… and click Load.")
+            return
+        if self.place_path:
+            self._run_place()
             return
         if self.bytecode is None:
             if self.paste.get("1.0", "end").strip():
@@ -415,6 +441,57 @@ class App(tk.Tk):
         lines = out.count("\n") + 1
         self._set_status(f"{mode} done: {lines:,} lines")
 
+    # ---------- place export ----------
+    def _run_place(self):
+        dlg = ExportDialog(self, self.place_path, self.cfg)
+        self.wait_window(dlg)
+        if not dlg.result:
+            return
+        out_dir, write_place, skip_empty = dlg.result
+        self.cfg.update(export_dir=out_dir, export_rbxlx=write_place, export_skip_empty=skip_empty)
+        options = {n: v.get() for n, v in self.opt_vars.items()}
+        self.busy = True
+        self.cancel_flag.clear()
+        self.run_btn.configure(text="Cancel export", command=self.cancel_flag.set)
+        self._set_status(f"Reading {self.source_name}…")
+        threading.Thread(target=self._place_worker, daemon=True,
+                         args=(self.place_path, out_dir, options, write_place, skip_empty)).start()
+
+    def _place_worker(self, path, out_dir, options, write_place, skip_empty):
+        last = [0.0]
+
+        def progress(done, total, rel):
+            now = time.monotonic()
+            if now - last[0] > 0.1 or done == total:
+                last[0] = now
+                self.after(0, self._set_status, f"Decompiling {done:,}/{total:,}: {rel}")
+
+        try:
+            report = export_place(path, out_dir, lambda bc: self.client.decompile(bc, options),
+                                  write_place=write_place, skip_empty=skip_empty,
+                                  progress=progress, cancel=self.cancel_flag.is_set)
+            err = None
+        except (PlaceError, OSError) as e:
+            report, err = None, str(e)
+        except Exception as e:
+            report, err = None, f"{type(e).__name__}: {e}"
+        self.after(0, self._place_done, report, err)
+
+    def _place_done(self, report, err):
+        self.busy = False
+        self.run_btn.configure(text="Run  (F5)", command=self._run)
+        self.out_label.configure(text=f"Output — Export: {self.source_name}")
+        if err is not None:
+            self.view.set(f"-- Export failed\n-- {err}")
+            self._set_status(f"Export failed: {err}")
+            return
+        self.view.set(report.summary(), highlight=False)
+        state = "cancelled" if report.cancelled else "done"
+        self._set_status(f"Export {state}: {report.scripts:,} scripts, "
+                         f"{len(report.failed):,} failed → {report.root}")
+        if not report.cancelled and messagebox.askyesno(APP_TITLE, "Export finished.\n\nOpen the output folder?"):
+            open_folder(report.root)
+
     def _copy(self):
         self.clipboard_clear()
         self.clipboard_append(self.view.get())
@@ -448,10 +525,78 @@ class App(tk.Tk):
         self.status.set(text)
 
     def _on_close(self):
+        self.cancel_flag.set()
         self.cfg["mode"] = self.mode.get()
         self.cfg["options"] = {n: v.get() for n, v in self.opt_vars.items()}
         save_config(self.cfg)
         self.destroy()
+
+
+class ExportDialog(tk.Toplevel):
+    """Ask where to export a place and how."""
+
+    def __init__(self, master, place_path, cfg):
+        super().__init__(master)
+        self.title("Export place")
+        self.configure(bg=THEME["panel"])
+        self.resizable(False, False)
+        self.transient(master)
+        self.result = None
+        default_dir = cfg.get("export_dir") or os.path.dirname(os.path.abspath(place_path))
+        self.out_dir = tk.StringVar(value=default_dir)
+        self.write_place = tk.BooleanVar(value=cfg.get("export_rbxlx", True))
+        self.skip_empty = tk.BooleanVar(value=cfg.get("export_skip_empty", False))
+        stem = os.path.splitext(os.path.basename(place_path))[0]
+
+        f = ttk.Frame(self, padding=14)
+        f.pack(fill="both", expand=True)
+        ttk.Label(f, text=f"Export {os.path.basename(place_path)}", style="Head.TLabel").grid(
+            row=0, column=0, columnspan=3, sticky="w")
+        ttk.Label(f, text="Output folder:").grid(row=1, column=0, sticky="w", pady=(10, 0))
+        ttk.Entry(f, textvariable=self.out_dir, width=52).grid(row=1, column=1, padx=6, pady=(10, 0))
+        ttk.Button(f, text="Browse…", command=self._browse).grid(row=1, column=2, pady=(10, 0))
+        ttk.Label(f, text=f"The folder tree is written to <output folder>/{stem}/", style="Muted.TLabel").grid(
+            row=2, column=1, columnspan=2, sticky="w")
+        ttk.Checkbutton(f, text=f"Also write {stem}.decompiled{os.path.splitext(place_path)[1]} "
+                                "(the place with decompiled sources)",
+                        variable=self.write_place).grid(row=3, column=0, columnspan=3, sticky="w", pady=(10, 0))
+        ttk.Checkbutton(f, text="Skip folders that contain no scripts",
+                        variable=self.skip_empty).grid(row=4, column=0, columnspan=3, sticky="w")
+        ttk.Label(f, text="Scripts are decompiled with the options checked in the main window.",
+                  style="Muted.TLabel").grid(row=5, column=0, columnspan=3, sticky="w", pady=(8, 0))
+        btns = ttk.Frame(f)
+        btns.grid(row=6, column=0, columnspan=3, sticky="e", pady=(14, 0))
+        ttk.Button(btns, text="Cancel", command=self.destroy).pack(side="right")
+        ttk.Button(btns, text="Export", style="Accent.TButton", command=self._ok).pack(side="right", padx=6)
+        self.bind("<Return>", lambda e: self._ok())
+        self.bind("<Escape>", lambda e: self.destroy())
+        self.update_idletasks()
+        self.geometry(f"+{master.winfo_rootx() + 120}+{master.winfo_rooty() + 120}")
+        self.grab_set()
+
+    def _browse(self):
+        path = filedialog.askdirectory(parent=self, initialdir=self.out_dir.get() or os.getcwd())
+        if path:
+            self.out_dir.set(path)
+
+    def _ok(self):
+        out = self.out_dir.get().strip()
+        if not out:
+            return
+        self.result = (out, self.write_place.get(), self.skip_empty.get())
+        self.destroy()
+
+
+def open_folder(path):
+    try:
+        if os.name == "nt":
+            os.startfile(path)  # noqa: S606 - opening a folder the user chose
+        elif sys.platform == "darwin":
+            subprocess.Popen(["open", path])
+        else:
+            subprocess.Popen(["xdg-open", path])
+    except OSError:
+        pass
 
 
 class Tooltip:

@@ -72,6 +72,34 @@ python GUI.py                # or: python GUI.py script.luauc
 - engine path, mode and options are remembered in `~/.lunaux_gui.json`.
 - linux needs tk installed (`sudo apt install python3-tk` on debian/ubuntu).
 
+### places (.rbxlx / .rbxmx)
+
+open a `.rbxlx` / `.rbxmx` in the gui (or use [`PlaceExport.py`](./PlaceExport.py))
+and it exports the whole place as a folder tree, every script decompiled:
+
+```
+MyPlace/
+  Workspace/Map/Door/            <- every instance is a folder, same place in the tree
+  Workspace/Map/DoorScript.server.luau
+  ReplicatedStorage/Util.luau    <- ModuleScript
+  ReplicatedStorage/Util/Inner.luau   <- children of a script go in a folder next to it
+  StarterPlayer/StarterPlayerScripts/Client.client.luau
+MyPlace.decompiled.rbxlx         <- optional: same place, sources replaced by decompiled code
+```
+
+- `Script` -> `.server.luau`, `LocalScript` -> `.client.luau`, `ModuleScript` -> `.luau`.
+- a script's `Source` can hold bytecode as raw bytes or base64; both are decompiled.
+  plain source is written as is. identical bytecode is only decompiled once.
+- names that windows can't use are cleaned up (`bad:name?` -> `bad_name_`),
+  duplicate siblings get ` (2)`, ` (3)`…
+- option to skip folders with no scripts in them.
+- binary `.rbxl` / `.rbxm` aren't supported: save as xml first.
+
+```
+python PlaceExport.py MyPlace.rbxlx [out_dir] [--engine luna.pyd] [--no-rbxlx] [--skip-empty]
+```
+
+
 ## links
 
 - web: [lunaux-decompiler.dev](https://lunaux-decompiler.dev)
